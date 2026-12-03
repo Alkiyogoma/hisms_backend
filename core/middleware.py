@@ -48,17 +48,8 @@ class SessionTimeoutMiddleware:
                 idle_seconds = now_ts - last_activity
 
                 if idle_seconds > SESSION_IDLE_TIMEOUT:
-                    # Save to notification tray/bell before logging out
-                    try:
-                        from communications.models import Notification, NotificationCategory
-                        Notification.objects.create(
-                            recipient=request.user,
-                            category=NotificationCategory.SYSTEM,
-                            title="Session Expired",
-                            body="Your session expired due to inactivity. Please sign in again.",
-                        )
-                    except Exception:
-                        pass
+                    # No inbox notice: the sign-in page already says the
+                    # session expired (session_expired=True below).
                     from django.contrib.auth import logout
                     from users.models import UserRole
                     is_parent = getattr(request.user, "role", "") == UserRole.PARENT

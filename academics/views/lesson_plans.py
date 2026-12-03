@@ -1470,10 +1470,12 @@ def _get_missing_plan_teachers():
 
 
 def _notify_hod_lesson_plan(plan, actor, event="submitted", detail=""):
-    """Notify the department-appropriate HOD for lesson plan events.
+    """Notify the section HOD of the plan's class about lesson plan events.
 
-    Resolves the department from the lesson's class_name via GradeClass and notifies
-    the corresponding HOD role. HOS is always notified.
+    Only the HOD of the section the class belongs to is notified (the Head of
+    School is not), never the person who acted, and in the inbox only (no
+    email). The notice names the lesson and week, and a submission the HOD
+    has already been told about and not yet read is not sent again.
 
     Args:
         plan: LessonPlan instance
@@ -1481,45 +1483,42 @@ def _notify_hod_lesson_plan(plan, actor, event="submitted", detail=""):
         event: "submitted", "withdrawn" or "comment" (``detail`` is the comment)
     """
     from communications.email_service import dispatch_notification
-    from users.models import User, UserRole
-    from academics.models import GradeClass, Department
+    from communications.models import Notification
+    from academics.utils import section_hods_for_class
 
-    # Determine department from class name
-    dept = GradeClass.objects.filter(name=plan.class_name).values_list("department", flat=True).first()
+    teacher = plan.teacher.get_full_name() or plan.teacher.username
+    lesson = f"{plan.class_name} - {plan.subject_name}"
+    if plan.lesson_title:
+        lesson += f": {plan.lesson_title}"
+    when = ""
+    if plan.week_start_date:
+        when = f" (week of {plan.week_start_date.strftime('%d %b %Y')}"
+        day = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri"}.get(
+            (plan.day_of_week or "").lower(), "")
+        when += f", {day})" if day else ")"
 
-    if dept == Department.ECD:
-        hod_roles = [UserRole.ECD_HOD]
-    elif dept == Department.PRIMARY:
-        hod_roles = [UserRole.PRIMARY_HOD]
-    elif dept == Department.LOWER_SECONDARY:
-        hod_roles = [UserRole.LOWER_SECONDARY_HOD]
+    if event == "comment":
+        title = "Teacher commented on a lesson plan"
+        message = f"{teacher} on {lesson}{when}:\n\n{detail}"
+    elif event == "withdrawn":
+        title = "Lesson plan withdrawn"
+        message = f"Lesson plan withdrawn - {teacher}, {lesson}{when}"
     else:
-        # Unknown department  notify all HOD types as fallback
-        hod_roles = [UserRole.PRIMARY_HOD, UserRole.ECD_HOD, UserRole.LOWER_SECONDARY_HOD]
+        title = "New lesson plan submitted"
+        message = f"New lesson plan submitted - {teacher}, {lesson}{when}"
 
-    # Always include HOS so they have school-wide visibility
-    hod_roles.append(UserRole.HEAD_OF_SCHOOL)
-
-    from django.db.models import Q
-    hods = User.objects.filter(
-        Q(role__in=hod_roles) | Q(extra_roles__role__in=hod_roles), is_active=True
-    ).distinct()
-    for hod in hods:
-        if event == "comment":
-            title = "Teacher commented on a lesson plan"
-            message = f"{plan.teacher.get_full_name()} on {plan.class_name} - {plan.subject_name}:\n\n{detail}"
-        elif event == "withdrawn":
-            title = "Lesson plan withdrawn"
-            message = f"Lesson plan withdrawn - {plan.teacher.get_full_name()}, {plan.class_name} - {plan.subject_name}"
-        else:
-            title = "New lesson plan submitted"
-            message = f"New lesson plan submitted - {plan.teacher.get_full_name()}, {plan.class_name} - {plan.subject_name}"
+    for hod in section_hods_for_class(plan.class_name, exclude=actor):
+        if event == "submitted" and Notification.objects.filter(
+            recipient=hod, title=title, body=message, is_read=False
+        ).exists():
+            continue  # resubmitted before the HOD looked: one notice is enough
         dispatch_notification(
             user=hod,
             title=title,
             message=message,
-            link="/academics/lesson-plans/",
-            actor=actor
+            link="/academics/lesson-plans/review-queue/",
+            actor=actor,
+            send_email=False,
         )
 
 

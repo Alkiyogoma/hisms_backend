@@ -323,15 +323,17 @@ def sign_off_report(report_card, user):
             actor=user
         )
 
-    # Notify the teacher who generated the report
+    # Let the teacher who generated the report know, in the inbox only (no
+    # email): it needs no action. Nobody is told about their own sign-off.
     teacher = report_card.generated_by
-    if teacher:
+    if teacher and teacher.pk != user.pk:
         dispatch_notification(
             user=teacher,
             title="Report Signed Off",
             message=f"The term report for {report_card.student.first_name} has been signed off and published by {user.get_full_name()}.",
             link="/academics/reports/",
             actor=user,
+            send_email=False,
         )
 
 @transaction.atomic
@@ -349,6 +351,10 @@ def reject_report_for_edit(report_card, user, reason="", subjects=None):
     }:
         raise ValidationError("Only HOS, Super Admin, or HOD may reject reports.")
 
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValidationError("Give a reason so the teacher knows what to correct.")
+
     if report_card.status == ReportCardStatus.PUBLISHED:
         raise ValidationError(
             "This report is already published. Revoke the sign-off first, then return it for correction."
@@ -363,7 +369,7 @@ def reject_report_for_edit(report_card, user, reason="", subjects=None):
     # Preserve existing comments but unlock them so the teacher can edit.
     report_card.comments_submitted = False
     # Kept on the report so the teacher sees what to correct.
-    report_card.return_reason = (reason or "").strip()
+    report_card.return_reason = reason
     report_card.returned_by = user
     report_card.returned_at = timezone.now()
     report_card.save()

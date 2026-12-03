@@ -15,6 +15,7 @@ from admissions.models import (
     ENROLMENT_REQUIRED_DOCUMENTS,
     EnrolmentChecklist,
     InquiryChannel,
+    MeetingSchedule,
 )
 from students.models import GuardianRelationship, ParentGuardian, Student, StudentGuardian, PDPAConsentLog
 from students.services import generate_admission_number
@@ -112,12 +113,18 @@ STATUS_ORDER = [
 ]
 
 ALLOWED_NEXT_STATUSES: dict[str, set[str]] = {
-    ApplicantStatus.INQUIRY_RECEIVED: {ApplicantStatus.MEETING_SCHEDULED, ApplicantStatus.WITHDRAWN},
+    # MEETING_COMPLETED / ASSESSMENT_COMPLETED are also reachable from the stage
+    # before the usual one: the applicant page offers "Mark completed" there when
+    # a meeting is on record or the assessment fee is confirmed (e.g. after a
+    # reinstatement or an assessment retry). _completion_blocker() checks those
+    # real requirements.
+    ApplicantStatus.INQUIRY_RECEIVED: {ApplicantStatus.MEETING_SCHEDULED, ApplicantStatus.MEETING_COMPLETED, ApplicantStatus.WITHDRAWN},
     ApplicantStatus.MEETING_SCHEDULED: {ApplicantStatus.MEETING_COMPLETED, ApplicantStatus.DECLINED_AT_MEETING, ApplicantStatus.WITHDRAWN},
-    ApplicantStatus.ASSESSMENT_PENDING: {ApplicantStatus.ASSESSMENT_FEE_PAID, ApplicantStatus.ASSESSMENT_CONFIRMED, ApplicantStatus.WITHDRAWN},
+    ApplicantStatus.ASSESSMENT_PENDING: {ApplicantStatus.ASSESSMENT_FEE_PAID, ApplicantStatus.ASSESSMENT_CONFIRMED, ApplicantStatus.ASSESSMENT_COMPLETED, ApplicantStatus.WITHDRAWN},
     ApplicantStatus.ASSESSMENT_FEE_PAID: {ApplicantStatus.ASSESSMENT_CONFIRMED, ApplicantStatus.ASSESSMENT_COMPLETED, ApplicantStatus.WITHDRAWN},
     ApplicantStatus.ASSESSMENT_CONFIRMED: {ApplicantStatus.ASSESSMENT_COMPLETED, ApplicantStatus.WITHDRAWN},
-    ApplicantStatus.ASSESSMENT_COMPLETED: {ApplicantStatus.HOS_DECISION, ApplicantStatus.REPORT_PENDING, ApplicantStatus.ASSESSMENT_FAILED},
+    # HOS_REVIEW: the facilitating teacher's result submission (sign_off_assessment_result).
+    ApplicantStatus.ASSESSMENT_COMPLETED: {ApplicantStatus.HOS_REVIEW, ApplicantStatus.HOS_DECISION, ApplicantStatus.REPORT_PENDING, ApplicantStatus.ASSESSMENT_FAILED},
     ApplicantStatus.HOS_REVIEW: {ApplicantStatus.HOS_DECISION},
     ApplicantStatus.HOS_DECISION: {
         ApplicantStatus.ADMITTED,
@@ -173,6 +180,28 @@ def _status_index(value: str) -> int:
         return 10_000
 
 
+def _completion_blocker(applicant: Applicant, from_status: str, to_status: str) -> str | None:
+    """Return why applicant can't be marked meeting/assessment complete, or None.
+
+    Only checked on a forward move, so reverts (e.g. from Enrolled) are unaffected.
+    """
+    if _status_index(from_status) >= _status_index(to_status):
+        return None
+    if to_status == ApplicantStatus.MEETING_COMPLETED:
+        if not MeetingSchedule.objects.filter(applicant=applicant).exists():
+            return "No meeting has been scheduled for this applicant. Schedule the meeting before marking it completed."
+    elif to_status == ApplicantStatus.ASSESSMENT_COMPLETED:
+        assessment = AssessmentSchedule.objects.filter(applicant=applicant).first()
+        if assessment is None:
+            return "No assessment has been scheduled for this applicant. Schedule the assessment before marking it complete."
+        if not assessment.assessment_fee_confirmed_paid:
+            return (
+                "The assessment fee has not been confirmed as paid. Finance must confirm the "
+                "fee before the assessment can be marked complete."
+            )
+    return None
+
+
 def get_allowed_transition_targets(*, from_status: str, actor_role: str | None, actor=None) -> list[str]:
     """Return list of status keys the actor can transition to from from_status.
 
@@ -215,7 +244,15 @@ def transition_applicant_status(
     to_status: str,
     actor,
     reason: str = "",
+    workflow_step: bool = False,
 ) -> Applicant:
+    """Move applicant to to_status.
+
+    workflow_step=True is for a move that follows from an action the caller has
+    already authorised (e.g. the facilitating teacher submitting the assessment
+    result): only the stage order is checked, not the actor's transition
+    permissions.
+    """
     if to_status not in dict(ApplicantStatus.choices):
         raise ValidationError("Invalid status transition target.")
 
@@ -224,8 +261,11 @@ def transition_applicant_status(
         raise ValidationError("Applicant is already in that status.")
 
     actor_role = getattr(actor, "role", None)
-    allowed_targets = get_allowed_transition_targets(from_status=from_status, actor_role=actor_role, actor=actor)
-    
+    if workflow_step:
+        allowed_targets = list(ALLOWED_NEXT_STATUSES.get(from_status, set()))
+    else:
+        allowed_targets = get_allowed_transition_targets(from_status=from_status, actor_role=actor_role, actor=actor)
+
     # Validation block
     if to_status not in allowed_targets:
         # Check if it's a super-user override that should be logged
@@ -235,6 +275,10 @@ def transition_applicant_status(
             pass
         else:
             raise ValidationError("Invalid transition for current applicant stage or your role.")
+
+    blocker = _completion_blocker(applicant, from_status, to_status)
+    if blocker:
+        raise ValidationError(blocker)
 
     applicant.status = to_status
     applicant.full_clean()
@@ -594,7 +638,11 @@ def sign_off_assessment_result(*, applicant: Applicant, actor, result: str, teac
     assessment.save()
     
     # Auto-advance through skipped steps if fee is paid but status is behind
+    # The result submission is authorised by the caller (submit_assessment_result,
+    # facilitating teacher), so these moves are workflow steps: a teacher doesn't
+    # hold the general transition permissions.
     _behind = {
+        ApplicantStatus.ASSESSMENT_CONFIRMED,
         ApplicantStatus.ASSESSMENT_FEE_PAID,
         ApplicantStatus.MEETING_COMPLETED,
         ApplicantStatus.ASSESSMENT_PENDING,
@@ -607,13 +655,15 @@ def sign_off_assessment_result(*, applicant: Applicant, actor, result: str, teac
             to_status=ApplicantStatus.ASSESSMENT_COMPLETED,
             actor=actor,
             reason="Auto-advanced: fee paid and assessment already completed.",
+            workflow_step=True,
         )
-    
+
     transition_applicant_status(
         applicant=applicant,
         to_status=ApplicantStatus.HOS_REVIEW,
         actor=actor,
-        reason=f"Assessment result submitted as {result.upper()} by {actor.get_username()}."
+        reason=f"Assessment result submitted as {result.upper()} by {actor.get_username()}.",
+        workflow_step=True,
     )
 
     # NOTIF-04: Notify relevant HOD(s) that assessment result is ready for review
