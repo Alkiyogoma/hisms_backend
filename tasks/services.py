@@ -70,7 +70,12 @@ def _task_exists(task_type, assigned_to, content_type=None, object_id=None, stat
 
 
 def _create_task(**kwargs):
-    """Create a task if it doesn't already exist (dedup check)."""
+    """Create a task if it doesn't already exist (dedup check).
+
+    Pass ``notify=False`` when the assignee already gets a notice about the
+    same event, so they aren't told twice.
+    """
+    notify = kwargs.pop('notify', True)
     task_type = kwargs.get('task_type')
     assigned_to = kwargs.get('assigned_to')
     content_type = kwargs.get('content_type')
@@ -91,7 +96,7 @@ def _create_task(**kwargs):
     )
 
     # Notify the assigned user when a new task is created
-    if created and assigned_to:
+    if created and assigned_to and notify:
         from communications.email_service import dispatch_notification
         title = f"New Task: {task.get_task_type_display()}"
         priority_tag = f" [{task.priority.upper()}]" if hasattr(task, 'priority') and task.priority else ""
@@ -112,17 +117,18 @@ def _create_task(**kwargs):
 
 def generate_lesson_plan_review_tasks(lesson_plan):
     """When a teacher submits a lesson plan, create review tasks for HODs."""
-    from academics.models import GradeClass, Department
+    from academics.utils import section_hods_for_class
 
     content_type = ContentType.objects.get_for_model(lesson_plan.__class__)
 
-    # Determine department from class name
-    gc = GradeClass.objects.filter(name=lesson_plan.class_name).first()
-    dept = gc.department if gc else Department.PRIMARY
+    # The HOD of the class's own section (Lower Secondary plans used to go to
+    # the ECD HOD). The submission notice already tells them, so the task
+    # itself sends no second notice.
+    hods = section_hods_for_class(lesson_plan.class_name, exclude=lesson_plan.teacher)
 
-    # Find the right HOD
-    hod_role = UserRole.PRIMARY_HOD if dept == Department.PRIMARY else UserRole.ECD_HOD
-    hods = User.objects.filter(role=hod_role, is_active=True)
+    # Due by the Friday of the plan's week, but never already past due when a
+    # plan is submitted late.
+    due_date = max(_friday_of_week(lesson_plan.week_start_date), _due_tomorrow())
 
     tasks = []
     for hod in hods:
@@ -132,10 +138,11 @@ def generate_lesson_plan_review_tasks(lesson_plan):
             description=f"Lesson plan submitted by {lesson_plan.teacher.get_full_name() or lesson_plan.teacher.username} for Week of {lesson_plan.week_start_date}. Please review and approve/reject.",
             assigned_to=hod,
             created_by=lesson_plan.teacher,
-            due_date=_friday_of_week(lesson_plan.week_start_date),
+            due_date=due_date,
             priority='high',
             content_type=content_type,
             object_id=lesson_plan.pk,
+            notify=False,
             metadata={
                 'class_name': lesson_plan.class_name,
                 'subject_name': lesson_plan.subject_name,

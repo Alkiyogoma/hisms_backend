@@ -169,3 +169,37 @@ def check_score_entry_allowed(term, exam_type, today=None):
         )
 
     return True, None
+
+
+def section_hods_for_class(class_name, exclude=None):
+    """Active users who head the section (ECD, Primary, Lower Secondary) that
+    ``class_name`` belongs to, whether through their main role or an extra role.
+
+    The Head of School is not included: section HODs review lesson plans and
+    ECD evaluations. When the section can't be worked out, every section HOD
+    is returned so nothing goes unreviewed. ``exclude`` drops one user (for
+    example the person who submitted the work).
+    """
+    from django.db.models import Q
+    from academics.models import Department, GradeClass
+    from users.models import User, UserRole
+
+    hod_role_for = {
+        Department.ECD: UserRole.ECD_HOD,
+        Department.PRIMARY: UserRole.PRIMARY_HOD,
+        Department.LOWER_SECONDARY: UserRole.LOWER_SECONDARY_HOD,
+    }
+    dept = GradeClass.objects.filter(name=class_name).values_list("department", flat=True).first()
+    if not dept:
+        dept = next(
+            (d for d, names in GradeClass.ALLOWED_CLASS_NAMES.items() if class_name in names),
+            None,
+        )
+    roles = [hod_role_for[dept]] if dept in hod_role_for else list(hod_role_for.values())
+
+    hods = User.objects.filter(
+        Q(role__in=roles) | Q(extra_roles__role__in=roles), is_active=True
+    ).distinct()
+    if exclude is not None and getattr(exclude, "pk", None):
+        hods = hods.exclude(pk=exclude.pk)
+    return hods

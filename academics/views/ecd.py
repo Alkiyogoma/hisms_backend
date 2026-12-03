@@ -414,9 +414,9 @@ class ECDSubmissionAPIView(RoleRequiredMixin, View):
         # FRD: Notify ECD HOD when evaluations are submitted for review
         try:
             from communications.email_service import dispatch_notification
-            from users.models import User
-            hod_roles = [UserRole.ECD_HOD, UserRole.HEAD_OF_SCHOOL]
-            hods = User.objects.filter(role__in=hod_roles, is_active=True).distinct()
+            from academics.utils import section_hods_for_class
+            # Only the ECD HOD reviews, never the person who submitted.
+            hods = section_hods_for_class(student.class_name, exclude=request.user)
             for hod in hods:
                 dispatch_notification(
                     user=hod,
@@ -428,6 +428,7 @@ class ECDSubmissionAPIView(RoleRequiredMixin, View):
                     ),
                     link=reverse("academics:report_review_queue") + "?dept=ecd",
                     actor=request.user,
+                    send_email=False,
                 )
         except Exception:
             pass  # Never block submission on notification failure

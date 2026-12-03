@@ -1036,7 +1036,13 @@ class ApplicantTransitionView(HtmxRequiredMixin, PermissionCacheMixin, Admission
 
         allowed_targets = get_allowed_transition_targets(from_status=from_status, actor_role=request.user.role, actor=request.user)
         if to_status not in allowed_targets:
-            messages.error(request, "You can only move this applicant to the next valid step.")
+            labels = dict(ApplicantStatus.choices)
+            messages.error(
+                request,
+                f"This applicant is at '{labels.get(from_status, from_status)}' and can't be moved to "
+                f"'{labels.get(to_status, to_status or 'no stage')}' from there, or your role can't make that move. "
+                "Refresh the page to see the current stage and its actions.",
+            )
             return self.get(request, *args, **kwargs)
         if to_status == "enrolled":
             messages.error(request, "Enrolment must be completed via the Enrol button (Complete Enrolment) to create the student record.")

@@ -23,6 +23,12 @@ from students.models import Student, StudentStatus
 from users.models import User, UserRole
 
 
+def class_link(class_name):
+    """The attendance page filtered to one class, where it can be marked."""
+    from urllib.parse import urlencode
+    return f"/attendance/?{urlencode({'class_name': class_name})}"
+
+
 class Command(BaseCommand):
     help = (
         "FR-ATT-006: At 09:00, alert teachers and Admin Officers about "
@@ -100,36 +106,32 @@ class Command(BaseCommand):
                     user=teacher,
                     title=f"Unconfirmed Students - {class_name}",
                     message=msg,
-                    link="/attendance/",
+                    link=class_link(class_name),
                     actor=sys_user,
                 )
 
         # ---------- 4. Notify Admin Officers ----------
-        admin_officers = User.objects.filter(
+        # One notice per class, each linking to that class's attendance page,
+        # rather than one block listing every student in the school.
+        admin_officers = list(User.objects.filter(
             role=UserRole.ADMIN_OFFICER, is_active=True
-        )
-        if admin_officers.exists():
-            # Build a compact class-by-class summary for admins
-            lines = []
-            for class_name, students in sorted(unconfirmed_by_class.items()):
-                names = ", ".join(
-                    s.get_full_name() or s.admission_no for s in students
-                )
-                lines.append(f"{class_name} ({len(students)}): {names}")
-            admin_msg = (
-                f"Unconfirmed attendance as of 09:00 today: "
-                f"{total_unconfirmed} student(s) across "
-                f"{len(unconfirmed_by_class)} class(es).\n\n"
-                + "\n".join(lines)
+        ))
+        for class_name, students in sorted(unconfirmed_by_class.items()):
+            names = "\n".join(
+                f"- {s.get_full_name() or s.admission_no}" for s in students
             )
-
+            admin_msg = (
+                f"{len(students)} student(s) in {class_name} have no attendance "
+                f"as of 09:00 today:\n{names}"
+            )
             for ao in admin_officers:
                 dispatch_notification(
                     user=ao,
-                    title=f"Unconfirmed Attendance - {total_unconfirmed} Student(s)",
+                    title=f"Unconfirmed Attendance - {class_name} ({len(students)})",
                     message=admin_msg,
-                    link="/attendance/",
+                    link=class_link(class_name),
                     actor=sys_user,
+                    send_email=False,
                 )
 
         # ---------- 5. Notify HOS (summary only) ----------
