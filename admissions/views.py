@@ -1854,8 +1854,8 @@ class ApplicantDecisionView(HtmxRequiredMixin, PermissionCacheMixin, AdmissionsR
             messages.error(request, "Applicant is not at the decision stage.")
             return self.get(request, *args, **kwargs)
         to_status = request.POST.get("to_status", "").strip()
-        reason = request.POST.get("reason", "").strip()
-        conditions = request.POST.get("conditions", "").strip()
+        reason = _strip_html(request.POST.get("reason", ""))
+        conditions = _strip_html(request.POST.get("conditions", ""))
         allowed = get_allowed_transition_targets(
             from_status=applicant.status,
             actor_role=getattr(request.user, "role", None),
@@ -1864,12 +1864,22 @@ class ApplicantDecisionView(HtmxRequiredMixin, PermissionCacheMixin, AdmissionsR
         if to_status not in allowed:
             messages.error(request, f"Cannot transition to '{to_status}' from the current stage.")
             return self.get(request, *args, **kwargs)
+        # FR-ADM-028: a conditional admission must say what the conditions are.
+        if to_status == ApplicantStatus.CONDITIONAL and not conditions:
+            messages.error(request, "Enter the conditions for this conditional admission.")
+            return self.get(request, *args, **kwargs)
         try:
+            from django.db import transaction
             from django.utils import timezone
-            kwargs_t = {"applicant": applicant, "actor": request.user, "to_status": to_status, "reason": reason}
-            if to_status == ApplicantStatus.CONDITIONAL:
-                kwargs_t["conditions"] = conditions
-            transition_applicant_status(**kwargs_t)
+            with transaction.atomic():
+                # transition_applicant_status takes no conditions argument: store
+                # them on the applicant first, in the same transaction.
+                if to_status == ApplicantStatus.CONDITIONAL:
+                    applicant.conditional_conditions = conditions
+                    applicant.save(update_fields=["conditional_conditions", "updated_at"])
+                transition_applicant_status(
+                    applicant=applicant, actor=request.user, to_status=to_status, reason=reason,
+                )
             label = dict(ApplicantStatus.choices).get(to_status, to_status)
             messages.success(request, f"Applicant moved to {label}.")
 
