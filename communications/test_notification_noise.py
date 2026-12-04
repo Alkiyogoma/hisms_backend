@@ -201,3 +201,40 @@ class NotificationNoiseTests(TestCase):
         )
         self.assertEqual(notices[0].link, "/attendance/?class_name=Grade+5")
         self.assertFalse([m for m in mail.outbox if ao.email in m.to])
+
+    # ── Duplicates at send time ───────────────────────────────────────
+    def test_identical_notice_moments_apart_is_sent_once(self):
+        from communications.email_service import dispatch_notification
+        for _ in range(3):  # e.g. a double-clicked "Return" button
+            dispatch_notification(self.teacher, "Report Returned for Edit", "Reason: fix", link="/x/")
+        self.assertEqual(self.inbox(self.teacher, "Report Returned for Edit").count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+
+        # Once read, or once the window has passed, a new one is sent.
+        self.inbox(self.teacher).update(is_read=True)
+        dispatch_notification(self.teacher, "Report Returned for Edit", "Reason: fix", link="/x/")
+        self.assertEqual(self.inbox(self.teacher, "Report Returned for Edit").count(), 2)
+
+    # ── Clean-up of old noise ─────────────────────────────────────────
+    def test_cleanup_command_removes_old_noise_only_with_apply(self):
+        mk = lambda user, title, body="b", **kw: Notification.objects.create(
+            recipient=user, title=title, body=body, **kw)
+        dupes = [mk(self.primary_hod, "New lesson plan submitted", "Jeremiah, Grade 5") for _ in range(3)]
+        mk(self.primary_hod, "New lesson plan submitted", "Other teacher")
+        mk(self.hos, "New lesson plan submitted", "Jeremiah, Grade 5")
+        mk(self.teacher, "Session Expired")
+        mk(self.teacher, "Report Signed Off", is_read=True)
+        mk(self.teacher, "Report Signed Off", is_read=True)
+        before = Notification.objects.count()
+
+        call_command("cleanup_notifications", stdout=StringIO())
+        self.assertEqual(Notification.objects.count(), before)  # dry run
+
+        call_command("cleanup_notifications", "--apply", stdout=StringIO())
+        self.assertEqual(
+            list(self.inbox(self.primary_hod).order_by("id").values_list("id", flat=True)),
+            [dupes[-1].id, dupes[-1].id + 1],
+        )
+        self.assertFalse(self.inbox(self.hos).exists())
+        self.assertFalse(self.inbox(self.teacher, "Session Expired").exists())
+        self.assertEqual(self.inbox(self.teacher, "Report Signed Off").count(), 2)  # read: kept

@@ -11,6 +11,8 @@ logger = logging.getLogger(__name__)
 # SLA thresholds in seconds
 SLA_IN_APP_SECONDS = 60
 SLA_EMAIL_SECONDS = 300
+# An identical unread notice to the same person within this window is a repeat.
+DUPLICATE_WINDOW_MINUTES = 10
 
 
 def send_email_safe(to_email, subject, body, html_body=None, actor=None, action_type=""):
@@ -115,6 +117,19 @@ def dispatch_notification(user, title, message, link=None, html_body=None, actor
     notif = None
     dispatch_start = time.monotonic()
     try:
+        # 0. The same unread notice sent to the same person a moment ago
+        # (a double-click, a retried request, two overlapping scheduled runs)
+        # is not sent again, in the inbox or by email.
+        if user:
+            from datetime import timedelta
+            from django.utils import timezone
+            recent = Notification.objects.filter(
+                recipient=user, title=title, body=message, link=link or "",
+                is_read=False, created_at__gte=timezone.now() - timedelta(minutes=DUPLICATE_WINDOW_MINUTES),
+            ).order_by("-id").first()
+            if recent:
+                return recent
+
         # 1. Create in-app Notification if user exists
         if user:
             notif = Notification.objects.create(
