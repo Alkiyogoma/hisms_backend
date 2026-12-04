@@ -27,12 +27,24 @@ UNIFORM = {
 }
 
 
+def ecd_grade_names() -> list[str]:
+    """ECD class names for tuition: the school's ECD-department classes (the
+    names the forms now offer, e.g. "Pre-Kindergarten") plus the older names
+    still stored on some applicants."""
+    from academics.models import Department, GradeClass
+    names = list(ECD_GRADES)
+    for name in GradeClass.objects.filter(department=Department.ECD).values_list("name", flat=True):
+        if name not in names:
+            names.append(name)
+    return names
+
+
 def fee_schedule() -> dict:
     from core.models import SchoolSettings
     admission = SchoolSettings.get_settings().admission_fee or DEFAULT_ADMISSION_FEE
     return {
         "tuition": {"ecd": TUITION_ECD, "upper": TUITION_UPPER, "default": TUITION_DEFAULT},
-        "ecd_grades": ECD_GRADES,
+        "ecd_grades": ecd_grade_names(),
         "upper_grades": UPPER_GRADES,
         "checkpoint_grades": CHECKPOINT_GRADES,
         "development": DEVELOPMENT_FEE,

@@ -511,7 +511,10 @@ class ParentAdmissionFormView(ParentOnlyMixin, TemplateView):
             return ctx
         ctx["applicant"] = applicant
         from admissions.fees import form_fee_context
+        from admissions.services import admission_grade_options
         ctx.update(form_fee_context(applicant))
+        # The school's class list from the backend, not the template's old fallback.
+        ctx["grade_options_json"] = _json.dumps(admission_grade_options())
         if applicant.status in (ApplicantStatus.FORM_SUBMITTED, ApplicantStatus.INVOICE_GENERATED,
                                 ApplicantStatus.INVOICE_PAID, ApplicantStatus.ENROLLED):
             ctx["form_submitted"] = True

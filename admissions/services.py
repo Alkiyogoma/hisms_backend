@@ -173,6 +173,21 @@ TARGET_STATUS_REQUIRED_PERMISSIONS: dict[str, str] = {
 }
 
 
+# Used only before any classes are set up (GradeClass is empty).
+FALLBACK_GRADE_OPTIONS = ["Pre-Kindergarten", "Kindergarten", "Pre-School"] + [f"Grade {i}" for i in range(1, 10)]
+
+
+def admission_grade_options() -> list[str]:
+    """Class names parents can apply for: the school's classes, in order.
+
+    Every parent-facing form (website inquiry, portal and emailed-link admission
+    form) takes its list from here, so the stored grade always matches a class.
+    """
+    from academics.models import GradeClass
+    names = list(GradeClass.objects.order_by("sort_order", "name").values_list("name", flat=True))
+    return names or list(FALLBACK_GRADE_OPTIONS)
+
+
 def _status_index(value: str) -> int:
     try:
         return STATUS_ORDER.index(value)
@@ -281,7 +296,10 @@ def transition_applicant_status(
         raise ValidationError(blocker)
 
     applicant.status = to_status
-    applicant.full_clean()
+    # Validate only what this saves. A full_clean() re-ran Applicant.clean(), so an
+    # unrelated problem on the record (e.g. an inquiry grade that doesn't match a
+    # class name) blocked every stage move with "Selected grade is not active".
+    applicant.clean_fields(exclude=[f.name for f in Applicant._meta.concrete_fields if f.name != "status"])
     applicant.save(update_fields=["status", "updated_at"])
 
     ApplicantTimelineEntry.objects.create(
