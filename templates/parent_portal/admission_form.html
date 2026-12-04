@@ -328,7 +328,7 @@ var REVIEW_MESSAGE = '{{ review_message|default:""|escapejs }}';
 var FEE_SCHEDULE = {{ fee_schedule_json|default:"null"|safe }};
 var INVOICE = {{ invoice_json|default:"null"|safe }};
 var ECD = FEE_SCHEDULE ? FEE_SCHEDULE.ecd_grades : ['Pre-KG','Pre-K','Kindergarten','KG','Preschool','Pre-School','ABC'];
-var GRADES = {% if grade_options_json %}{{ grade_options_json|safe }}{% else %}['Pre-KG','Kindergarten','Preschool','ABC'].concat(Array.from({length:9},function(_,i){return 'Grade '+(i+1)})){% endif %};
+var GRADES = {% if grade_options_json %}{{ grade_options_json|safe }}{% else %}[]{% endif %}; // class list comes from the backend (admission_grade_options)
 var FEE = FEE_SCHEDULE ? {
   tuition: function(g){
     var t = FEE_SCHEDULE.tuition;
@@ -366,7 +366,7 @@ function blankChild(n){
   n = n || 1;
   return {
     id:'c'+Math.random().toString(36).slice(2,7),
-    name:'', dob:'', gender:'', nationality:'Tanzanian', religion:'', grade:'Grade '+n,
+    name:'', dob:'', gender:'', nationality:'Tanzanian', religion:'', grade:(GRADES.indexOf('Grade '+n) >= 0 ? 'Grade '+n : (GRADES[0] || '')),
     prevSchool:'', languages:'', disabilities:'', allergies:'', isNew:true,
     health:'', meds:'', sen:'', physician:'', physicianPhone:'', hospital:'', hospitalPhone:'', insurance:'',
     breakfast:false, stem:false, uniform:{polo:0,sweater:0,tee:0}

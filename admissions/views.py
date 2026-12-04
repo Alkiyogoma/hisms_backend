@@ -44,6 +44,7 @@ def _document_rows(documents_by_type):
             rows.append({"key": dt, "label": label, "doc": doc, "required": dt in ENROLMENT_REQUIRED_DOCUMENTS})
     return rows
 from admissions.services import (
+    admission_grade_options,
     complete_enrolment,
     confirm_assessment_fee_paid,
     ensure_default_documents,
@@ -2741,6 +2742,8 @@ class ParentInquiryView(TemplateView):
             ctx["academic_year"] = current_ay.name
         else:
             ctx["academic_year"] = "2026\u20132027"
+        from admissions.services import admission_grade_options
+        ctx["grade_options"] = admission_grade_options()
         return ctx
 
     def post(self, request, *args, **kwargs):
@@ -2802,6 +2805,16 @@ class ParentInquiryView(TemplateView):
                 pass
 
         grade = (child.get("grade") or "").strip()
+        # Store the school's exact class name: staff steps validate the grade
+        # against GradeClass, so a free-typed or outdated name would block them.
+        from academics.models import GradeClass
+        if GradeClass.objects.exists():
+            match = GradeClass.objects.filter(name__iexact=grade).values_list("name", flat=True).first() if grade else None
+            if not match:
+                return JsonResponse({"ok": False, "error": "Please choose the class your child is applying for from the list."}, status=400)
+            grade = match
+        elif not grade:
+            return JsonResponse({"ok": False, "error": "Please choose the class your child is applying for."}, status=400)
         previous_school = (child.get("school") or "").strip()
         gender = (child.get("gender") or "").strip()
         current_grade = (child.get("currentGrade") or "").strip()
@@ -3423,9 +3436,7 @@ class ParentFormLinkView(View):
             "saved_form_data": _json.dumps(draft).replace("</", "<\\/"),
             "uploaded_json": _json.dumps(draft.get("uploaded") or {}).replace("</", "<\\/"),
             "review_message": invite.review_message if invite.status == AdmissionFormInviteStatus.CHANGES_REQUESTED else "",
-            "grade_options_json": _json.dumps(
-                list(GradeClass.objects.order_by("sort_order", "name").values_list("name", flat=True))
-            ),
+            "grade_options_json": _json.dumps(admission_grade_options()),
             **form_fee_context(applicant),
         }
 

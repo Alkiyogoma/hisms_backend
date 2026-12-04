@@ -93,19 +93,20 @@ input.bad,select.bad,textarea.bad{border-color:var(--red);background:#FDF6F6}
 
 <div class="toast" id="toast"></div>
 
+{{ grade_options|json_script:"grade-options" }}
 <script>
 var CSRF = '{{ csrf_token }}';
 var SUBMIT_URL = '{% url "admissions:parent_inquiry" %}';
 
-var ECD = ['Pre-KG','Kindergarten','Preschool','ABC'];
-var GRADES = ECD.concat(Array.from({length:9},function(_,i){return 'Grade '+(i+1)}));
+// The school's own class list, so the inquiry's grade matches a real class.
+var GRADES = JSON.parse(document.getElementById('grade-options').textContent);
 
 var STEPS = ['Child Information','Parent Information','Appointment'];
 var STEPS_LABELS = ["Child's information","Parent details","Preferred meeting date"];
 
 var S = {
   step: 0,
-  child: {name:'',dob:'',gender:'',school:'',grade:'Grade 1',currentGrade:''},
+  child: {name:'',dob:'',gender:'',school:'',grade:(GRADES.indexOf('Grade 1') >= 0 ? 'Grade 1' : (GRADES[0] || '')),currentGrade:''},
   parent: {name:'',phone:'',email:'',relationship:''},
   appointment: {date:'',time:'',notes:''},
   enrollmentYear:'',
